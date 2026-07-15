@@ -1,0 +1,152 @@
+{
+  "samples": [
+    {
+      "id": "sample-1-small-office",
+      "name": "Small Office Building — Standard System",
+      "description": "8,000 sq ft office with horn/strobe notification, typical mid-size commercial.",
+      "expectedVerdict": "normal",
+      "profile": "ca-2022",
+      "systemType": "standard",
+      "panel": {
+        "standby": 180,
+        "alarm": 450
+      },
+      "devices": [
+        { "type": "Smoke Detector", "qty": 12, "standby": 0.85, "alarm": 0.85 },
+        { "type": "Heat Detector", "qty": 4, "standby": 0.65, "alarm": 0.65 },
+        { "type": "Pull Station", "qty": 6, "standby": 0, "alarm": 0 },
+        { "type": "Monitor Module", "qty": 3, "standby": 15, "alarm": 15 },
+        { "type": "Horn/Strobe", "qty": 8, "standby": 8, "alarm": 450 }
+      ],
+      "battery": {
+        "ah": 26,
+        "basis": "26 AH @ 20-hr rate, 25°C, per Eaton PL-UPS datasheet rev 2022"
+      }
+    },
+    {
+      "id": "sample-2-mid-rise",
+      "name": "Mid-Rise Office — Voice/ECS System",
+      "description": "120,000 sq ft multi-floor with addressable fire alarm and voice evac. Longer standby + voice load.",
+      "expectedVerdict": "trouble",
+      "profile": "ny-2020",
+      "systemType": "voice",
+      "panel": {
+        "standby": 380,
+        "alarm": 1200
+      },
+      "devices": [
+        { "type": "Smoke Detector", "qty": 45, "standby": 0.75, "alarm": 0.75 },
+        { "type": "Heat Detector", "qty": 12, "standby": 0.65, "alarm": 0.65 },
+        { "type": "Duct Detector", "qty": 8, "standby": 2.5, "alarm": 2.5 },
+        { "type": "Pull Station", "qty": 24, "standby": 0, "alarm": 0 },
+        { "type": "Monitor Module", "qty": 12, "standby": 18, "alarm": 18 },
+        { "type": "Remote Annunciator", "qty": 3, "standby": 50, "alarm": 50 },
+        { "type": "Speaker/Strobe", "qty": 18, "standby": 45, "alarm": 850 }
+      ],
+      "battery": {
+        "ah": 52,
+        "basis": "52 AH @ 20-hr rate, 25°C per GS Yuasa datasheet"
+      }
+    },
+    {
+      "id": "sample-3-hotel-undersized",
+      "name": "Small Hotel — Standard System (Undersized)",
+      "description": "50-room hotel. Designer chose battery that's too small to hit safety factor requirement.",
+      "expectedVerdict": "fail",
+      "profile": "fl-2022",
+      "systemType": "standard",
+      "panel": {
+        "standby": 220,
+        "alarm": 680
+      },
+      "devices": [
+        { "type": "Smoke Detector", "qty": 60, "standby": 0.9, "alarm": 0.9 },
+        { "type": "Heat Detector", "qty": 8, "standby": 0.7, "alarm": 0.7 },
+        { "type": "Pull Station", "qty": 15, "standby": 0, "alarm": 0 },
+        { "type": "Monitor Module", "qty": 8, "standby": 16, "alarm": 16 },
+        { "type": "Horn/Strobe", "qty": 12, "standby": 10, "alarm": 500 }
+      ],
+      "battery": {
+        "ah": 18,
+        "basis": "18 AH sealed lead-acid (generic)"
+      }
+    },
+    {
+      "id": "sample-4-retail-low-sf",
+      "name": "Small Retail — Voice System (Low Safety Factor)",
+      "description": "Retail space. Designer entered 1.10 safety factor instead of required 1.20.",
+      "expectedVerdict": "fail",
+      "profile": "custom",
+      "systemType": "voice",
+      "customRules": {
+        "standbyHours": 24,
+        "alarmMinutes": 15,
+        "safetyFactor": 1.1
+      },
+      "panel": {
+        "standby": 150,
+        "alarm": 580
+      },
+      "devices": [
+        { "type": "Smoke Detector", "qty": 18, "standby": 0.8, "alarm": 0.8 },
+        { "type": "Heat Detector", "qty": 6, "standby": 0.65, "alarm": 0.65 },
+        { "type": "Pull Station", "qty": 8, "standby": 0, "alarm": 0 },
+        { "type": "Control Relay", "qty": 2, "standby": 20, "alarm": 20 },
+        { "type": "Speaker/Strobe", "qty": 6, "standby": 40, "alarm": 800 }
+      ],
+      "battery": {
+        "ah": 24,
+        "basis": "24 AH @ 20-hr rate, 25°C per datasheet"
+      }
+    },
+    {
+      "id": "sample-5-school-incomplete",
+      "name": "School Gymnasium — Standard System (Incomplete Data)",
+      "description": "Real-world messy data entry: some datasheets missing. Pull stations have no current values.",
+      "expectedVerdict": "trouble",
+      "profile": "chicago-2018",
+      "systemType": "standard",
+      "panel": {
+        "standby": 200,
+        "alarm": 520
+      },
+      "devices": [
+        { "type": "Smoke Detector", "qty": 22, "standby": 0.85, "alarm": 0.85 },
+        { "type": "Heat Detector", "qty": 8, "standby": 0.65, "alarm": 0.65 },
+        { "type": "Pull Station", "qty": 12, "standby": null, "alarm": null },
+        { "type": "Monitor Module", "qty": 4, "standby": 16, "alarm": 16 },
+        { "type": "Horn/Strobe", "qty": 10, "standby": 9, "alarm": 480 }
+      ],
+      "battery": {
+        "ah": 28,
+        "basis": "28 AH @ 20-hr rate per Eaton"
+      }
+    },
+    {
+      "id": "sample-6-high-rise-tight",
+      "name": "High-Rise Office Tower — Voice/ECS (Tight Margin)",
+      "description": "40-story office. Massive load, correct math, but margin is thin. Passes but reviewers flag tight margins.",
+      "expectedVerdict": "trouble",
+      "profile": "ny-2020",
+      "systemType": "voice",
+      "panel": {
+        "standby": 750,
+        "alarm": 2800
+      },
+      "devices": [
+        { "type": "Smoke Detector", "qty": 180, "standby": 0.8, "alarm": 0.8 },
+        { "type": "Heat Detector", "qty": 40, "standby": 0.7, "alarm": 0.7 },
+        { "type": "Duct Detector", "qty": 16, "standby": 2.8, "alarm": 2.8 },
+        { "type": "Pull Station", "qty": 80, "standby": 0, "alarm": 0 },
+        { "type": "Monitor Module", "qty": 28, "standby": 20, "alarm": 20 },
+        { "type": "Remote Annunciator", "qty": 8, "standby": 55, "alarm": 55 },
+        { "type": "Speaker/Strobe", "qty": 40, "standby": 60, "alarm": 920 },
+        { "type": "Speaker/Strobe", "qty": 12, "standby": 45, "alarm": 800 }
+      ],
+      "battery": {
+        "ah": 130,
+        "basis": "130 AH @ 20-hr rate, 25°C per Calsonic datasheet, verified 2024"
+      }
+    }
+  ]
+}
