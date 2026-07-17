@@ -16,10 +16,11 @@ npm run dev
 
 Open http://localhost:5173 in your browser.
 
-You should see three tabs:
-- **Calculator** — the main app
-- **Learn** — 8 educational sections on NFPA 72 battery calcs
-- **How-to** — 7 step-by-step usage guide
+You should see four tabs:
+- **Battery** — secondary power supply calculation + checks
+- **NAC / Voltage Drop** — circuit voltage drop with candela-driven current
+- **Learn** — 14 educational sections
+- **How-to** — 8 step-by-step usage guide
 
 ## 3. Test with Sample Data
 
@@ -73,7 +74,7 @@ battery-calc-verifier/
 
 ## What to Know
 
-- **Single component**: Everything is in `src/App.jsx` (~1200 lines of JSX)
+- **Single component**: Everything is in `src/App.jsx` (~1900 lines of JSX)
 - **No external dependencies**: Just React and React DOM
 - **Live calculations**: Recalculates on every keystroke
 - **Responsive design**: Works on mobile and desktop

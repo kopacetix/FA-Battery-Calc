@@ -277,3 +277,106 @@ Hit "Copy verification summary" on each sample and paste into a text editor. The
 4. **Gather user feedback** — "our AHJ requires X instead of Y" becomes your data improvement queue
 
 Good luck with the launch!
+
+---
+
+# NAC / Voltage Drop — Sample Circuits
+
+Switch to the **NAC / Voltage Drop** tab for these.
+
+---
+
+## NAC Sample 1: Small Corridor Run (PASS)
+
+**Circuit**: NAC 1  
+**Source voltage**: 20.4 V  
+**Conductor**: #14 AWG copper  
+**Resistance basis**: 25°C  
+**Appliance min**: 16 V  
+**NAC rating**: 3 A, derate target 80%
+
+| # | Appliance | Candela | Current mA | Leg (ft) |
+|---|---|---|---|---|
+| 1 | Horn/Strobe | 75 cd | *(leave blank — ref)* | 50 |
+| 2 | Horn/Strobe | 75 cd | *(leave blank — ref)* | 40 |
+| 3 | Strobe | 75 cd | *(leave blank — ref)* | 40 |
+
+**Expected**: ⚠ TROUBLE — the math passes easily (EOL ~20.27 V, only 0.13 V of drop), but all
+three appliances are flagged as using reference current. That flag is the point: it's a clean
+circuit that still isn't submittal-ready until you enter datasheet values.
+
+**Try this**: type real currents into the mA fields and watch the badges flip from amber
+"reference current" to green "datasheet," and the flag disappear.
+
+---
+
+## NAC Sample 2: Long Run on Undersized Wire (FAIL)
+
+**Circuit**: NAC 2 — West Wing  
+**Source voltage**: 20.4 V  
+**Conductor**: #18 AWG copper  
+**Resistance basis**: 25°C  
+**Appliance min**: 16 V  
+**NAC rating**: 3 A, derate target 80%
+
+| # | Appliance | Candela | Current mA | Leg (ft) |
+|---|---|---|---|---|
+| 1–8 | Horn/Strobe | 177 cd | *(leave blank — ref)* | 75 each |
+
+(Add eight Horn/Strobe rows, all 177 cd, all 75 ft legs.)
+
+**Expected**: 🔴 FAIL — roughly 6.3 V of drop across 600 ft of #18, putting the last device
+near 14 V against a 16 V minimum. Total load ~1.47 A also runs close to the 80% derate line
+on a 3 A output.
+
+**The teaching moment**: this is what a real failure looks like, and it shows all four levers.
+Fix it by any of:
+- Change conductor to #12 → drop falls by ~60%
+- Cut legs to 40 ft → shorter run, less drop
+- Drop candela to 75 cd → less current, less drop, smaller battery too
+- Split into two circuits → half the load per run
+
+Try each one and watch the annunciator flip to NORMAL.
+
+---
+
+## NAC Sample 3: The Resistance Basis Trap
+
+Take **NAC Sample 1** and toggle **Resistance basis** between 25°C and 75°C.
+
+**Expected**: the drop number moves by roughly 20%. On a comfortable circuit this changes
+nothing. On a marginal one it's the difference between PASS and FAIL.
+
+**The teaching moment**: neither basis is wrong. Not stating which one you used is. The copied
+summary prints the basis for exactly this reason.
+
+---
+
+## NAC Sample 4: Candela Cascade (cross-calc)
+
+Build **NAC Sample 1**, note the "ALARM CURRENT FOR BATTERY CALC" figure at the bottom of the
+annunciator. Now change all three appliances from 75 cd to 177 cd.
+
+**Watch three things move at once**:
+1. Voltage drop increases (more current through the same copper)
+2. Circuit load percentage climbs toward the derate target
+3. The alarm current figure jumps — feed that into the Battery tab and your required AH goes up
+
+**The teaching moment**: this is why the two tabs are one problem. A candela change made for
+coverage reasons silently rewrites your battery calc. Run one calculator and you find one of
+the three problems.
+
+---
+
+## Reference vs. Datasheet Currents
+
+The candela dropdown pre-fills a **reference** current. These are typical order-of-magnitude
+values so you can sketch a circuit before you have datasheets open. They are:
+
+- **Not** from any specific listed product
+- **Not** valid for a submittal
+- Flagged by the engine on every appliance that uses one
+
+Real appliance current varies by manufacturer, series, wall vs. ceiling mount, horn tone, and
+volume setting. Always replace with the listed value from the actual product datasheet before
+the calc goes anywhere.

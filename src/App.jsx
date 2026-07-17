@@ -222,6 +222,38 @@ const DEVICE_TYPES = [
   "Remote Annunciator",
 ];
 
+/* ----------------------- NAC circuit data ----------------------- */
+/* Copper conductor DC resistance, ohms per 1000 ft.
+   Two bases offered because they give materially different answers:
+     - "25C"  : ~room-temperature DC resistance. What most manufacturer
+                voltage-drop calculators use.
+     - "75C"  : NEC Chapter 9, Table 8 style values (uncoated copper).
+                Higher resistance -> more predicted drop -> conservative.
+   Neither is "the" right answer; it's an assumption you should state. */
+const WIRE_TABLE = {
+  18: { "25C": 6.385, "75C": 7.77 },
+  16: { "25C": 4.016, "75C": 4.89 },
+  14: { "25C": 2.525, "75C": 3.07 },
+  12: { "25C": 1.588, "75C": 1.93 },
+  10: { "25C": 0.999, "75C": 1.21 },
+};
+const WIRE_GAUGES = [18, 16, 14, 12, 10];
+
+const CANDELA_SETTINGS = [15, 30, 75, 95, 110, 135, 177, 185];
+
+/* REFERENCE ONLY — typical 24 VDC current draw by candela setting.
+   These are order-of-magnitude values for wall-mount appliances to make
+   the tool usable before you have datasheets open. They are NOT from any
+   specific listed product, and real appliances vary by manufacturer,
+   series, mount (wall vs ceiling), and horn tone/volume setting.
+   Any node still using these is flagged by the engine. */
+const CANDELA_REFERENCE = {
+  Strobe: { 15: 40, 30: 52, 75: 86, 95: 101, 110: 113, 135: 135, 177: 162, 185: 170 },
+  "Horn/Strobe": { 15: 62, 30: 74, 75: 108, 95: 123, 110: 135, 135: 157, 177: 184, 185: 192 },
+  "Speaker/Strobe": { 15: 75, 30: 87, 75: 121, 95: 136, 110: 148, 135: 170, 177: 197, 185: 205 },
+};
+const APPLIANCE_TYPES = ["Strobe", "Horn/Strobe", "Speaker/Strobe"];
+
 /* ----------------------- helpers ----------------------- */
 const num = (v) => {
   if (v === "" || v === null || v === undefined) return null;
@@ -421,6 +453,165 @@ function buildReport(project, rules, result) {
 }
 
 /* ============================================================
+   NAC ENGINE — Class B voltage drop, node by node
+   ------------------------------------------------------------
+   Model: panel -> node1 -> node2 -> ... -> nodeN (end of line).
+   Each segment carries the current of every appliance downstream
+   of it, so drop accumulates and the LAST device is worst case.
+   Round-trip conductor length = 2 x segment distance.
+   ============================================================ */
+function runNacCheck(circuit) {
+  const findings = [];
+  const add = (severity, title, detail) => findings.push({ severity, title, detail });
+
+  const vSource = num(circuit.sourceVoltage);
+  const vMin = num(circuit.minDeviceVoltage);
+  const ratingA = num(circuit.nacRatingA);
+  const maxLoadPct = num(circuit.maxLoadPct);
+  const ohmsPerKft = WIRE_TABLE[circuit.gauge]?.[circuit.resistanceBasis];
+  const ohmsPerFt = ohmsPerKft / 1000;
+
+  if (vSource === null) add("fail", "Source voltage missing", "Enter the panel's NAC output voltage under load.");
+  if (vMin === null) add("fail", "Minimum device voltage missing", "From the appliance listing — commonly 16 V, but confirm on the datasheet.");
+
+  /* --- per-node current resolution --- */
+  const nodes = circuit.nodes.map((n) => {
+    const override = num(n.mA);
+    const ref = CANDELA_REFERENCE[n.applianceType]?.[n.candela] ?? null;
+    const usingReference = override === null;
+    return {
+      ...n,
+      effective_mA: usingReference ? ref : override,
+      usingReference,
+      dist: num(n.distanceFt),
+    };
+  });
+
+  const refCount = nodes.filter((n) => n.usingReference).length;
+  if (refCount > 0) {
+    add(
+      "warn",
+      `${refCount} appliance${refCount > 1 ? "s" : ""} using reference current`,
+      "These are typical values, not datasheet values. Real draw varies by manufacturer, series, mount, and horn setting. Enter the listed current before this goes on a submittal."
+    );
+  }
+
+  const missingDist = nodes.filter((n) => n.dist === null || n.dist < 0).length;
+  if (missingDist > 0) {
+    add("warn", `${missingDist} segment length${missingDist > 1 ? "s" : ""} missing`, "Enter the wire run distance for each leg. Missing legs are treated as unknown and excluded, which understates drop.");
+  }
+
+  if (nodes.length === 0) {
+    add("warn", "No appliances on circuit", "Add the notification appliances in the order they're wired.");
+  }
+
+  /* --- cumulative drop, walking the circuit --- */
+  let cumulativeVD = 0;
+  const walk = nodes.map((n, i) => {
+    const downstream_mA = nodes
+      .slice(i)
+      .reduce((sum, d) => sum + (d.effective_mA ?? 0), 0);
+    const I_seg = downstream_mA / 1000;
+    const d = n.dist ?? 0;
+    const vd = I_seg * ohmsPerFt * 2 * d;
+    cumulativeVD += vd;
+    return {
+      ...n,
+      downstream_mA,
+      segmentVD: vd,
+      voltageAtDevice: vSource !== null ? vSource - cumulativeVD : null,
+    };
+  });
+
+  const total_mA = nodes.reduce((s, n) => s + (n.effective_mA ?? 0), 0);
+  const total_A = total_mA / 1000;
+  const endVoltage = walk.length ? walk[walk.length - 1].voltageAtDevice : vSource;
+  const totalVD = cumulativeVD;
+  const dropPct = vSource ? (totalVD / vSource) * 100 : null;
+
+  /* --- checks --- */
+  if (endVoltage !== null && vMin !== null && walk.length) {
+    if (endVoltage < vMin) {
+      add(
+        "fail",
+        "End-of-line voltage below appliance minimum",
+        `Last device sees ${fmt(endVoltage)} V; listing requires ${fmt(vMin)} V. Fix by increasing wire size, shortening the run, splitting the circuit, or lowering candela.`
+      );
+    } else if (endVoltage - vMin < 1) {
+      add(
+        "warn",
+        "End-of-line voltage margin under 1 V",
+        `${fmt(endVoltage)} V against a ${fmt(vMin)} V minimum. Little room for added appliances, longer runs, or a weaker source than assumed.`
+      );
+    }
+  }
+
+  if (ratingA !== null && maxLoadPct !== null && total_A > 0) {
+    const usablePct = (total_A / ratingA) * 100;
+    if (total_A > ratingA) {
+      add("fail", "Circuit load exceeds NAC rating", `${fmt(total_A, 3)} A on a ${fmt(ratingA)} A output. Split the circuit or add a power supply.`);
+    } else if (usablePct > maxLoadPct) {
+      add(
+        "warn",
+        "Circuit loaded above derating target",
+        `${fmt(usablePct, 1)}% of rated output; target is ${fmt(maxLoadPct, 0)}%. Loading a NAC to its limit leaves nothing for future devices.`
+      );
+    }
+  }
+
+  const hasFail = findings.some((f) => f.severity === "fail");
+  const hasWarn = findings.some((f) => f.severity === "warn");
+  const verdict = hasFail ? "fail" : hasWarn ? "trouble" : "normal";
+
+  return {
+    walk,
+    totals: { total_mA, total_A, totalVD, dropPct, endVoltage, ohmsPerKft },
+    findings,
+    verdict,
+  };
+}
+
+function buildNacReport(circuit, result) {
+  const t = result.totals;
+  const lines = [
+    `NAC VOLTAGE DROP — ${circuit.name || "Unnamed circuit"}`,
+    "-------------------------------------------------------------------",
+    `Source voltage:      ${circuit.sourceVoltage} V`,
+    `Conductor:           #${circuit.gauge} AWG copper @ ${fmt(t.ohmsPerKft, 3)} ohm/1000ft (${circuit.resistanceBasis} basis)`,
+    `Appliance minimum:   ${circuit.minDeviceVoltage} V`,
+    `NAC rating:          ${circuit.nacRatingA} A (derate target ${circuit.maxLoadPct}%)`,
+    "",
+    `Total alarm current: ${fmt(t.total_A, 3)} A (${fmt(t.total_mA, 0)} mA)`,
+    `Total voltage drop:  ${fmt(t.totalVD)} V (${t.dropPct === null ? "—" : fmt(t.dropPct, 1) + "%"})`,
+    `End-of-line voltage: ${fmt(t.endVoltage)} V`,
+    "",
+    "Node detail:",
+  ];
+  result.walk.forEach((n, i) => {
+    lines.push(
+      `  ${String(i + 1).padStart(2)}. ${n.applianceType} @ ${n.candela} cd — ` +
+        `${fmt(n.effective_mA, 0)} mA${n.usingReference ? " (REFERENCE)" : ""}, ` +
+        `${n.dist ?? "—"} ft leg, V=${fmt(n.voltageAtDevice)}`
+    );
+  });
+  lines.push(
+    "",
+    `Result:              ${result.verdict === "normal" ? "PASS" : result.verdict === "trouble" ? "PASS WITH FLAGS" : "FAIL"}`
+  );
+  if (result.findings.length) {
+    lines.push("", "Flags:");
+    result.findings.forEach((f) => lines.push(`  [${f.severity.toUpperCase()}] ${f.title} — ${f.detail}`));
+  }
+  lines.push(
+    "",
+    "Class B model, worst case at end of line. Verification aid only —",
+    "confirm appliance currents and minimum operating voltage against the",
+    "manufacturer's listed datasheet."
+  );
+  return lines.join("\n");
+}
+
+/* ============================================================
    LEARN + HOW-TO CONTENT
    ============================================================ */
 function Section({ tag, title, children }) {
@@ -556,7 +747,115 @@ PASS if battery_AH ≥ AH_required`}</Formula>
         </p>
       </Section>
 
-      <Section tag="Learn · 08" title="Jurisdictions are not interchangeable">
+      <Section tag="Learn · 08" title="NAC voltage drop: why the last device is the one that fails">
+        <p>
+          A notification appliance circuit is a long run of copper with devices hanging off it.
+          Copper has resistance, current through resistance drops voltage, and every appliance
+          upstream is pulling current through the same conductors. So the voltage available at
+          each device is a little lower than the one before it, and the <b>last device on the
+          circuit is worst case</b>.
+        </p>
+        <p>
+          That matters because appliances are listed to operate down to a minimum voltage —
+          often 16 V, but confirm it on the datasheet. Above that they produce their rated
+          candela. Below it, behavior is no longer what the listing promises. A strobe that
+          "works" at 15.2 V on a bench is not a compliant strobe.
+        </p>
+        <Formula>{`For each segment, walking outward from the panel:
+
+  I_segment  = Σ( current of every appliance downstream )
+  R_segment  = ohms_per_ft × 2 × segment_length      ← ×2 for the return leg
+  VD_segment = I_segment × R_segment
+
+  V_at_device = V_source − Σ( VD of all segments before it )
+
+PASS if V_at_last_device ≥ appliance_minimum_voltage`}</Formula>
+        <p>
+          The ×2 catches people: current goes out and comes back, so the conductor length in the
+          calc is twice the run distance. And note the first segment carries the <i>entire</i>
+          circuit's current, which is why the drop between the panel and the first device is
+          usually the biggest single chunk.
+        </p>
+      </Section>
+
+      <Section tag="Learn · 09" title="Source voltage is an assumption, not a fact">
+        <p>
+          "24 volt system" is a nominal label. The number that belongs in a voltage drop calc is
+          the panel's NAC output <b>under load, at the low end of its regulated range</b> — the
+          worst case the circuit has to survive. 20.4 V is a widely used assumption for a 24 V
+          nominal panel, but the honest answer comes from your panel's datasheet.
+        </p>
+        <p>
+          Using 24 V as the source is the most common way to produce a calc that passes on paper
+          and fails on a battery-backed system at 3 a.m., which is precisely when it matters.
+        </p>
+      </Section>
+
+      <Section tag="Learn · 10" title="Conductor resistance and the temperature assumption">
+        <p>
+          Copper resistance rises with temperature, so the ohms-per-1000-ft figure you use is
+          itself an assumption. Room-temperature (~25°C) DC resistance is what most
+          manufacturer voltage-drop calculators use. NEC Chapter 9, Table 8 style values are
+          referenced to a higher temperature, predict more drop, and are therefore conservative.
+        </p>
+        <p>
+          The gap between the two is roughly 20% on the drop number — enough to flip a marginal
+          circuit. Neither is wrong. What's wrong is not saying which one you used. This tool
+          lets you pick and prints the basis in the summary for exactly that reason.
+        </p>
+      </Section>
+
+      <Section tag="Learn · 11" title="Candela settings drive current, and current drives everything">
+        <p>
+          A strobe's candela setting is a field-selectable output level chosen to satisfy
+          coverage requirements for the space. Cranking it up isn't free: <b>higher candela
+          means higher current draw</b>, and that current cascades into three separate problems.
+        </p>
+        <ul>
+          <li><b>Voltage drop</b> — more current through the same copper means more drop, so a candela bump can push the end of the circuit below minimum.</li>
+          <li><b>Circuit capacity</b> — NAC outputs have a rated maximum. More candela means fewer appliances per circuit.</li>
+          <li><b>Battery size</b> — NAC current is the dominant term in the alarm portion of the battery calc. Candela decisions show up in your battery bill.</li>
+        </ul>
+        <p>
+          This is why the two calculators in this tool are really one problem. Changing a strobe
+          from 75 cd to 177 cd can simultaneously fail your voltage drop, overload your NAC, and
+          undersize your battery — and if you only run one calc, you'll only find one of the three.
+        </p>
+      </Section>
+
+      <Section tag="Learn · 12" title="Why the candela currents here are 'reference' values">
+        <p>
+          This tool will pre-fill a current for each candela setting, and it labels that value
+          <b> reference</b> — because appliance current is manufacturer-specific. Two listed
+          75 cd wall strobes from different makers can draw noticeably different current, and
+          the same model differs between wall and ceiling mount, between horn tones, and
+          between volume settings.
+        </p>
+        <p>
+          The reference numbers exist so you can sketch a circuit before you have datasheets
+          open. They are not a substitute for the datasheet, the engine flags every appliance
+          still using one, and no reference-fed calc should ever reach a submittal. If that
+          feels overly fussy: the whole premise of this tool is that plausible-looking numbers
+          from an unverified source are exactly how bad calcs get submitted with confidence.
+        </p>
+      </Section>
+
+      <Section tag="Learn · 13" title="Class B, and what this tool doesn't model">
+        <p>
+          The voltage drop calculation here uses a <b>Class B</b> model: one path out from the
+          panel, devices in series along the run, end of line is worst case. That covers most
+          circuits, and it's the conservative shape for a single run.
+        </p>
+        <p>
+          It does not model Class A return paths, T-taps, branch topologies, or in-line power
+          supplies. If your circuit isn't a simple outward run, the number here isn't your
+          number. Likewise, this is a circuit performance check — it says nothing about whether
+          your candela selections actually satisfy coverage for the space, which is a spacing
+          and layout question this tool doesn't touch.
+        </p>
+      </Section>
+
+      <Section tag="Learn · 14" title="Jurisdictions are not interchangeable">
         <p>
           The durations, the safety factor, and even which edition of NFPA 72 applies are set
           by the <b>authority having jurisdiction</b> — the state or local body that adopts
@@ -650,7 +949,31 @@ function HowToPage() {
         </p>
       </Section>
 
-      <Section tag="How-to · 07" title="What this tool is — and is not">
+      <Section tag="How-to · 07" title="Running a NAC voltage drop">
+        <p>
+          Switch to the <b>NAC / Voltage Drop</b> tab. Set the source voltage to your panel's
+          NAC output under load at the bottom of its regulated range (not the nominal 24),
+          pick your conductor size, and choose the resistance basis — 25°C matches most
+          manufacturer calculators, 75°C is more conservative.
+        </p>
+        <p>
+          Then add appliances <b>in wiring order, panel outward</b>. For each one, pick the type
+          and candela setting, and enter the leg distance — that's the run from the <i>previous
+          point</i> on the circuit, so the first leg is panel-to-first-device. Leave the current
+          blank to use the reference value for that candela, or type the datasheet number to
+          replace it. Each row shows you the current flowing through that leg, the drop across
+          it, and the voltage the device actually sees, in green or red against your minimum.
+        </p>
+        <p>
+          The panel reads NORMAL when the last device is above its minimum and the circuit is
+          within your derate target. When it fails, your levers are: bigger wire, shorter run,
+          split the circuit, or lower candela. The summary at the bottom of the annunciator also
+          gives you the circuit's total alarm current — which is the number you feed into the
+          battery calc.
+        </p>
+      </Section>
+
+      <Section tag="How-to · 08" title="What this tool is — and is not">
         <p>
           This is a <b>verification aid</b>: it checks your inputs against a rule profile and
           catches the patterns that commonly draw plan-review comments. It is not a substitute
@@ -661,6 +984,234 @@ function HowToPage() {
           before relying on any result.
         </p>
       </Section>
+    </div>
+  );
+}
+
+/* ============================================================
+   NAC PAGE
+   ============================================================ */
+let nodeUid = 0;
+const newNode = (applianceType = "Horn/Strobe", candela = 75) => ({
+  id: ++nodeUid,
+  applianceType,
+  candela,
+  mA: "",
+  distanceFt: "",
+});
+
+function NacPage() {
+  const [circuit, setCircuit] = useState({
+    name: "NAC 1",
+    sourceVoltage: "20.4",
+    gauge: 14,
+    resistanceBasis: "25C",
+    minDeviceVoltage: "16",
+    nacRatingA: "3",
+    maxLoadPct: "80",
+    nodes: [newNode("Horn/Strobe", 75), newNode("Horn/Strobe", 75), newNode("Strobe", 75)],
+  });
+  const [copied, setCopied] = useState(false);
+
+  const result = useMemo(() => runNacCheck(circuit), [circuit]);
+  const t = result.totals;
+  const V = result.verdict;
+  const verdictColor = V === "normal" ? "var(--green)" : V === "trouble" ? "var(--amber)" : "var(--red)";
+  const verdictLabel =
+    V === "normal" ? "CIRCUIT NORMAL" : V === "trouble" ? "TROUBLE — REVIEW FLAGS" : "FAIL — WILL NOT PERFORM";
+
+  const set = (field, value) => setCircuit((c) => ({ ...c, [field]: value }));
+  const setNode = (id, field, value) =>
+    setCircuit((c) => ({ ...c, nodes: c.nodes.map((n) => (n.id === id ? { ...n, [field]: value } : n)) }));
+  const addNode = (type) => setCircuit((c) => ({ ...c, nodes: [...c.nodes, newNode(type)] }));
+  const removeNode = (id) => setCircuit((c) => ({ ...c, nodes: c.nodes.filter((n) => n.id !== id) }));
+
+  const copyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(buildNacReport(circuit, result));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      /* clipboard unavailable */
+    }
+  };
+
+  return (
+    <div className="bcv-grid">
+      <main>
+        <section className="card">
+          <div className="card-tag">01 · Circuit</div>
+          <h2 className="card-h">Source &amp; conductor</h2>
+          <div className="row" style={{ marginBottom: 14 }}>
+            <div className="field" style={{ flex: 2 }}>
+              <label htmlFor="nac-name">Circuit label</label>
+              <input id="nac-name" value={circuit.name} onChange={(e) => set("name", e.target.value)} />
+            </div>
+            <div className="field">
+              <label htmlFor="nac-v">Source voltage (V)</label>
+              <input id="nac-v" type="number" step="0.1" min="0" value={circuit.sourceVoltage}
+                onChange={(e) => set("sourceVoltage", e.target.value)} />
+            </div>
+          </div>
+          <div className="row">
+            <div className="field">
+              <label htmlFor="nac-gauge">Conductor (AWG)</label>
+              <select id="nac-gauge" value={circuit.gauge} onChange={(e) => set("gauge", parseInt(e.target.value, 10))}>
+                {WIRE_GAUGES.map((g) => <option key={g} value={g}>#{g} AWG copper</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="nac-basis">Resistance basis</label>
+              <select id="nac-basis" value={circuit.resistanceBasis} onChange={(e) => set("resistanceBasis", e.target.value)}>
+                <option value="25C">25°C — typical mfr calc</option>
+                <option value="75C">75°C — NEC Ch.9 T8, conservative</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="nac-vmin">Appliance min (V)</label>
+              <input id="nac-vmin" type="number" step="0.1" min="0" value={circuit.minDeviceVoltage}
+                onChange={(e) => set("minDeviceVoltage", e.target.value)} />
+            </div>
+          </div>
+          <p className="hint">
+            Source voltage should be the panel's NAC output <i>under load at the low end of its
+            regulated range</i> — 20.4 V is the common worst-case assumption for a 24 V nominal
+            panel, but use what your panel's datasheet actually states. The resistance basis
+            changes the answer by roughly 20%; pick one and say which in your submittal.
+          </p>
+        </section>
+
+        <section className="card">
+          <div className="card-tag">02 · Appliances</div>
+          <h2 className="card-h">Devices in wiring order</h2>
+          <div className="nac-head">
+            <span>Appliance</span><span>Candela</span><span>Current mA</span><span>Leg (ft)</span><span></span>
+          </div>
+          {circuit.nodes.map((n, i) => {
+            const w = result.walk[i];
+            const ref = CANDELA_REFERENCE[n.applianceType]?.[n.candela];
+            return (
+              <div key={n.id}>
+                <div className="nac-row">
+                  <select value={n.applianceType} onChange={(e) => setNode(n.id, "applianceType", e.target.value)} aria-label="Appliance type">
+                    {APPLIANCE_TYPES.map((a) => <option key={a}>{a}</option>)}
+                  </select>
+                  <select value={n.candela} onChange={(e) => setNode(n.id, "candela", parseInt(e.target.value, 10))} aria-label="Candela setting">
+                    {CANDELA_SETTINGS.map((c) => <option key={c} value={c}>{c} cd</option>)}
+                  </select>
+                  <input type="number" min="0" step="0.1" placeholder={ref ? `${ref} (ref)` : "datasheet"}
+                    value={n.mA} onChange={(e) => setNode(n.id, "mA", e.target.value)} aria-label="Current in milliamps" />
+                  <input type="number" min="0" placeholder="0" value={n.distanceFt}
+                    onChange={(e) => setNode(n.id, "distanceFt", e.target.value)} aria-label="Segment length in feet" />
+                  <button className="x" onClick={() => removeNode(n.id)} aria-label="Remove appliance">×</button>
+                </div>
+                {w && (
+                  <div className="nac-meta">
+                    <span className={w.usingReference ? "ref-badge" : "ds-badge"}>
+                      {w.usingReference ? "reference current" : "datasheet"}
+                    </span>
+                    <span>{fmt(w.downstream_mA, 0)} mA through this leg</span>
+                    <span>−{fmt(w.segmentVD)} V</span>
+                    <span style={{
+                      color: w.voltageAtDevice === null ? "var(--faint)"
+                        : num(circuit.minDeviceVoltage) !== null && w.voltageAtDevice < num(circuit.minDeviceVoltage)
+                          ? "var(--red)" : "var(--green)",
+                      fontWeight: 600,
+                    }}>
+                      {fmt(w.voltageAtDevice)} V at device
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <div className="quick">
+            {APPLIANCE_TYPES.map((a) => (
+              <button key={a} onClick={() => addNode(a)}>+ {a}</button>
+            ))}
+          </div>
+          <p className="hint">
+            Add appliances in the order they're wired, panel outward. "Leg" is the distance from
+            the previous point on the circuit — panel to first device, then device to device.
+            Leave <b>Current mA</b> blank to use the reference value for that candela setting;
+            enter the datasheet number to replace it. Class B model: the last device is worst case.
+          </p>
+        </section>
+
+        <section className="card">
+          <div className="card-tag">03 · Output limits</div>
+          <h2 className="card-h">Panel NAC capacity</h2>
+          <div className="row">
+            <div className="field" style={{ maxWidth: 180 }}>
+              <label htmlFor="nac-rating">NAC rating (A)</label>
+              <input id="nac-rating" type="number" step="0.1" min="0" value={circuit.nacRatingA}
+                onChange={(e) => set("nacRatingA", e.target.value)} />
+            </div>
+            <div className="field" style={{ maxWidth: 180 }}>
+              <label htmlFor="nac-derate">Derate target (%)</label>
+              <input id="nac-derate" type="number" step="5" min="0" max="100" value={circuit.maxLoadPct}
+                onChange={(e) => set("maxLoadPct", e.target.value)} />
+            </div>
+          </div>
+          <p className="hint">
+            The derate target is engineering practice, not a code number — 80% is a common
+            convention that leaves room for future devices. Set it to whatever your firm standard is.
+          </p>
+        </section>
+      </main>
+
+      <aside className="bcv-side">
+        <div className="annun" aria-live="polite">
+          <div className="annun-top"><span>Circuit Supervision</span><span>LIVE</span></div>
+          <div className="leds">
+            <div className={`led g ${V === "normal" ? "on" : ""}`}><i /> NORMAL</div>
+            <div className={`led a ${V === "trouble" ? "on" : ""}`}><i /> TROUBLE</div>
+            <div className={`led r ${V === "fail" ? "on" : ""}`}><i /> ALARM</div>
+          </div>
+          <div className="verdict" style={{ color: verdictColor }}>{verdictLabel}</div>
+          <div className="readout">
+            <div className="ro big">
+              <b style={{ color: verdictColor }}>
+                {fmt(t.endVoltage)} <span style={{ fontSize: 14, color: "var(--faint)" }}>V EOL</span>
+              </b>
+              <span>Voltage at last appliance</span>
+            </div>
+            <div className="ro"><b>{fmt(t.totalVD)}</b><span>Total drop (V)</span></div>
+            <div className="ro"><b>{t.dropPct === null ? "—" : `${fmt(t.dropPct, 1)}%`}</b><span>Drop percent</span></div>
+            <div className="ro"><b>{fmt(t.total_A, 3)}</b><span>Circuit load (A)</span></div>
+            <div className="ro"><b>{fmt(t.ohmsPerKft, 3)}</b><span>Ω / 1000 ft</span></div>
+          </div>
+          <div className="margin-wrap">
+            <div style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--faint)", letterSpacing: "0.12em", marginBottom: 8 }}>
+              ALARM CURRENT FOR BATTERY CALC → {fmt(t.total_mA, 0)} mA
+            </div>
+          </div>
+        </div>
+
+        <div className="card" style={{ marginTop: 0 }}>
+          <div className="card-tag">Findings</div>
+          <h2 className="card-h" style={{ marginBottom: 8 }}>
+            {result.findings.length === 0 ? "No flags" : `${result.findings.length} flag${result.findings.length > 1 ? "s" : ""}`}
+          </h2>
+          {result.findings.length === 0 ? (
+            <p className="clear">// clean — circuit performs as designed</p>
+          ) : (
+            result.findings.map((f, i) => (
+              <div className="finding" key={i}>
+                <div className="f-dot" style={{ background: f.severity === "fail" ? "var(--red)" : "var(--amber)" }} />
+                <div>
+                  <div className="f-title">{f.title}</div>
+                  <div className="f-detail">{f.detail}</div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <button className="copy-btn" onClick={copyReport}>
+          {copied ? "Copied to clipboard ✓" : "Copy circuit summary"}
+        </button>
+      </aside>
     </div>
   );
 }
@@ -922,6 +1473,31 @@ export default function BatteryCalcVerifier() {
         }
         .bcv-nav button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
+        /* ---------- NAC circuit builder ---------- */
+        .nac-head, .nac-row { display: grid; grid-template-columns: minmax(0,1.4fr) 100px 1fr 90px 34px; gap: 8px; align-items: center; }
+        .nac-head { font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em; color: var(--faint); text-transform: uppercase; padding: 0 2px 8px; }
+        .nac-row { padding: 8px 0 4px; border-top: 1px solid var(--line-soft); }
+        .nac-row select, .nac-row input {
+          background: #0a0e15; border: 1px solid var(--line); color: var(--text);
+          border-radius: 8px; padding: 8px 10px; font-family: var(--mono); font-size: 13px; width: 100%;
+          outline: none;
+        }
+        .nac-row select:focus, .nac-row input:focus { border-color: var(--blue); }
+        .nac-row .x {
+          background: none; border: 1px solid var(--line); color: var(--faint);
+          border-radius: 8px; height: 34px; cursor: pointer; font-size: 15px; line-height: 1;
+        }
+        .nac-row .x:hover { color: var(--red); border-color: rgba(255,77,77,0.5); }
+        .nac-meta {
+          display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+          padding: 0 0 10px 2px; font-family: var(--mono); font-size: 10.5px; color: var(--faint);
+        }
+        .ref-badge, .ds-badge {
+          border-radius: 999px; padding: 2px 8px; font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase;
+        }
+        .ref-badge { color: var(--amber); border: 1px solid rgba(255,176,32,0.35); background: rgba(255,176,32,0.07); }
+        .ds-badge { color: var(--green); border: 1px solid rgba(53,227,162,0.3); background: rgba(53,227,162,0.06); }
+
         /* ---------- learn / how-to prose ---------- */
         .page-col { max-width: 780px; display: flex; flex-direction: column; gap: 18px; }
         .page-col .card + .card { margin-top: 0; }
@@ -951,12 +1527,14 @@ export default function BatteryCalcVerifier() {
             </p>
           </div>
           <nav className="bcv-nav" aria-label="Pages">
-            <button className={page === "calc" ? "on" : ""} onClick={() => setPage("calc")}>Calculator</button>
+            <button className={page === "calc" ? "on" : ""} onClick={() => setPage("calc")}>Battery</button>
+            <button className={page === "nac" ? "on" : ""} onClick={() => setPage("nac")}>NAC / Voltage Drop</button>
             <button className={page === "learn" ? "on" : ""} onClick={() => setPage("learn")}>Learn</button>
             <button className={page === "howto" ? "on" : ""} onClick={() => setPage("howto")}>How to use</button>
           </nav>
         </header>
 
+        {page === "nac" && <NacPage />}
         {page === "learn" && <LearnPage />}
         {page === "howto" && <HowToPage />}
 

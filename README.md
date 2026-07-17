@@ -8,9 +8,11 @@ You now have a **production-ready NFPA 72 battery calculation verifier** with Le
 
 ### Core Application
 - **battery-calc-verifier.jsx** — Single React component, zero external dependencies beyond React
-  - ✓ Calculator page with rules engine
-  - ✓ Learn page (8 educational sections)
-  - ✓ How-to page (7 usage steps)
+  - ✓ Battery calculator with rules engine
+  - ✓ NAC / voltage drop calculator with per-node cascade
+  - ✓ Candela-driven current selection (reference values, flagged)
+  - ✓ Learn page (14 educational sections)
+  - ✓ How-to page (8 usage steps)
   - ✓ Tab navigation
   - ✓ Live recalculation with annunciator UI
   - ✓ Copy-to-clipboard verification summary
@@ -79,6 +81,27 @@ AH_required = (AH_standby + AH_alarm) × safety_factor
 PASS if battery_AH ≥ AH_required
 ```
 
+### NAC Voltage Drop (Class B)
+
+```
+For each segment, walking outward from the panel:
+  I_segment  = Σ(current of every appliance downstream)
+  R_segment  = ohms_per_ft × 2 × segment_length   ← ×2 for return leg
+  VD_segment = I_segment × R_segment
+
+  V_at_device = V_source − Σ(VD of all prior segments)
+
+PASS if V_at_last_device ≥ appliance_minimum_voltage
+```
+
+Conductor resistance is selectable between a 25°C basis (what most manufacturer calculators
+use) and a 75°C / NEC Ch.9 T8 basis (conservative). The two differ by roughly 20% on the drop
+number. The tool prints which basis was used in the summary.
+
+**Candela currents are REFERENCE values.** They're typical order-of-magnitude numbers so you
+can sketch a circuit before opening datasheets. They are not from any listed product, and the
+engine flags every appliance still using one. Replace with datasheet values before submitting.
+
 ### The Flags (The Real Value)
 1. **Safety factor below minimum** ← most common redline, caught here
 2. **Alarm duration below requirement for system type** ← template error catch
@@ -87,6 +110,14 @@ PASS if battery_AH ≥ AH_required
 5. **Thin margin** ← battery sizing gets tighter as buildings age
 6. **Incomplete device rows** ← forces datasheet verification
 7. **Missing battery basis note** ← incomplete documentation
+
+NAC circuit checks:
+1. **End-of-line voltage below appliance minimum** ← the circuit won't perform as listed
+2. **EOL margin under 1 V** ← no room for added devices or a weaker source
+3. **Circuit load exceeds NAC rating** ← hard fail
+4. **Load above derate target** ← 80% convention, configurable
+5. **Appliances using reference current** ← forces datasheet verification
+6. **Missing segment lengths** ← excluded rather than assumed zero
 
 ---
 
@@ -250,6 +281,16 @@ A: Not yet. That's a phase-2 feature (device-count reconciliation). Right now it
 
 **Q: Can I add a login system / save projects?**  
 A: Yes, but it's a phase-2+ decision. For now, "Copy verification summary" is enough for teams to share offline. Adding auth makes the app slower and requires a backend.
+
+**Q: Does the NAC tab handle Class A, T-taps, or branch circuits?**  
+A: No. It models Class B only — one path out, devices in series, end of line worst case. That
+covers most circuits and is the conservative shape for a single run. If your topology is
+different, the number isn't yours.
+
+**Q: Where do the candela current values come from?**  
+A: They're reference/typical values, not datasheet values, and they're labeled as such
+everywhere they appear. Appliance current varies by manufacturer, series, mount, and horn
+setting. The engine flags every appliance still running on a reference number.
 
 **Q: What about NFPA 13 (sprinkler) or NFPA 20 (fire pump) calcs?**  
 A: Out of scope for this v1 focus. You were right to start with NFPA 72 because it's the most accessible market and the most common pre-submittal pain. Sprinkler hydraulics is harder (requires CAD parsing). Pump sizing is its own domain.
