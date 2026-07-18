@@ -1301,6 +1301,9 @@ export default function BatteryCalcVerifier() {
           --amber: #ffb020;
           --green: #35e3a2;
           --blue: #5b8cff;
+          --cyan: #22d3ee;
+          --violet: #a78bfa;
+          --pink: #f472b6;
           --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
           --disp: 'Space Grotesk', system-ui, sans-serif;
 
@@ -1459,19 +1462,44 @@ export default function BatteryCalcVerifier() {
         .bcv-foot { color: var(--faint); font-size: 11.5px; line-height: 1.6; margin-top: 28px; border-top: 1px solid var(--line); padding-top: 16px; max-width: 760px; }
 
         /* ---------- nav tabs ---------- */
-        .bcv-nav { display: flex; gap: 6px; align-self: flex-end; }
+        .bcv-nav { display: flex; gap: 6px; align-self: flex-end; flex-wrap: wrap; }
         .bcv-nav button {
-          background: transparent; border: 1px solid transparent; color: var(--dim);
+          display: inline-flex; align-items: center; gap: 8px;
+          background: transparent; border: 1px solid transparent;
           font-family: var(--mono); font-size: 12px; letter-spacing: 0.1em;
-          text-transform: uppercase; padding: 9px 16px; border-radius: 10px;
-          cursor: pointer; transition: color 0.15s, background 0.15s, border-color 0.15s;
+          text-transform: uppercase; padding: 9px 14px; border-radius: 10px;
+          cursor: pointer; opacity: 0.62;
+          transition: opacity 0.15s, background 0.18s, border-color 0.18s, box-shadow 0.18s;
         }
-        .bcv-nav button:hover { color: var(--text); }
-        .bcv-nav button.on {
-          color: var(--text); background: rgba(91,140,255,0.12);
-          border-color: rgba(91,140,255,0.35);
+        .bcv-nav button i {
+          width: 7px; height: 7px; border-radius: 50%; flex: none;
+          background: currentColor; transition: box-shadow 0.18s;
         }
-        .bcv-nav button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+        .bcv-nav button:hover { opacity: 1; }
+        .bcv-nav button.on { opacity: 1; }
+        .bcv-nav button.on i { box-shadow: 0 0 10px currentColor; }
+        .bcv-nav button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+        .bcv-nav button.t-battery { color: var(--cyan); }
+        .bcv-nav button.t-battery.on {
+          background: rgba(34,211,238,0.13); border-color: rgba(34,211,238,0.42);
+          box-shadow: 0 0 18px rgba(34,211,238,0.14);
+        }
+        .bcv-nav button.t-nac { color: var(--blue); }
+        .bcv-nav button.t-nac.on {
+          background: rgba(91,140,255,0.14); border-color: rgba(91,140,255,0.45);
+          box-shadow: 0 0 18px rgba(91,140,255,0.15);
+        }
+        .bcv-nav button.t-learn { color: var(--violet); }
+        .bcv-nav button.t-learn.on {
+          background: rgba(167,139,250,0.14); border-color: rgba(167,139,250,0.45);
+          box-shadow: 0 0 18px rgba(167,139,250,0.15);
+        }
+        .bcv-nav button.t-howto { color: var(--pink); }
+        .bcv-nav button.t-howto.on {
+          background: rgba(244,114,182,0.13); border-color: rgba(244,114,182,0.42);
+          box-shadow: 0 0 18px rgba(244,114,182,0.14);
+        }
 
         /* ---------- NAC circuit builder ---------- */
         .nac-head, .nac-row { display: grid; grid-template-columns: minmax(0,1.4fr) 100px 1fr 90px 34px; gap: 8px; align-items: center; }
@@ -1527,10 +1555,21 @@ export default function BatteryCalcVerifier() {
             </p>
           </div>
           <nav className="bcv-nav" aria-label="Pages">
-            <button className={page === "calc" ? "on" : ""} onClick={() => setPage("calc")}>Battery</button>
-            <button className={page === "nac" ? "on" : ""} onClick={() => setPage("nac")}>NAC / Voltage Drop</button>
-            <button className={page === "learn" ? "on" : ""} onClick={() => setPage("learn")}>Learn</button>
-            <button className={page === "howto" ? "on" : ""} onClick={() => setPage("howto")}>How to use</button>
+            {[
+              { id: "calc", label: "Battery", cls: "t-battery" },
+              { id: "nac", label: "NAC / Voltage Drop", cls: "t-nac" },
+              { id: "learn", label: "Learn", cls: "t-learn" },
+              { id: "howto", label: "How to use", cls: "t-howto" },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                className={`${tab.cls}${page === tab.id ? " on" : ""}`}
+                onClick={() => setPage(tab.id)}
+                aria-current={page === tab.id ? "page" : undefined}
+              >
+                <i /> {tab.label}
+              </button>
+            ))}
           </nav>
         </header>
 
